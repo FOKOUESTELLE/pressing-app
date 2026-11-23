@@ -422,6 +422,18 @@ class OrderController extends Controller
 
         $validated = $request->validate($rules);
 
+        // Empêcher de marquer la commande comme prête
+        // tant que le client n'a pas confirmé le récapitulatif.
+        if (
+            ($validated['status'] ?? null) === 'READY' &&
+            $order->recap_status !== 'CONFIRMED'
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Le récapitulatif de cette commande doit être confirmé par le client avant qu\'elle puisse être marquée comme prête.',
+            ], 422);
+        }
+
         // Vérifier que la commande est entièrement payée avant livraison
         if (($validated['status'] ?? null) === 'DELIVERED') {
             $montantPaye = $order->payments()->sum('amount');
