@@ -16,6 +16,7 @@ class Order extends Model
         'delivery_address',
         'recovery_mode',
         'status',
+        'establishment_id',
     ];
 
     public const RECAP_STATUSES = [
@@ -39,6 +40,11 @@ class Order extends Model
     public function manager()
     {
         return $this->belongsTo(User::class, 'manager_id')->withTrashed();
+    }
+
+    public function establishment()
+    {
+        return $this->belongsTo(Establishment::class);
     }
 
      public function orderItems()
@@ -72,28 +78,49 @@ class Order extends Model
         $this->save();
     }
 
-    public static function nextOrderNumber(): string
+    public static function nextOrderNumber(int $establishmentId): string
     {
         if (DB::transactionLevel() === 0) {
-            throw new \LogicException('nextOrderNumber() doit être appelée dans une transaction.');
+            throw new \LogicException(
+                'nextOrderNumber() doit être appelée dans une transaction.'
+            );
+        }
+
+        $establishment = DB::table('establishments')
+            ->where('id', $establishmentId)
+            ->first();
+
+        if (!$establishment) {
+            throw new \InvalidArgumentException('Établissement introuvable.');
         }
 
         $year = now()->year;
 
-        // Crée la ligne de l'année si elle n'existe pas encore
-        DB::table('order_counters')->insertOrIgnore(['year' => $year, 'last_number' => 0]);
+        DB::table('order_counters')->insertOrIgnore([
+            'establishment_id' => $establishmentId,
+            'year' => $year,
+            'last_number' => 0,
+        ]);
 
-        // Verrouille la ligne : un autre client attend la fin de cette transaction
         $last = DB::table('order_counters')
+            ->where('establishment_id', $establishmentId)
             ->where('year', $year)
             ->lockForUpdate()
             ->value('last_number');
 
         $next = $last + 1;
 
-        DB::table('order_counters')->where('year', $year)->update(['last_number' => $next]);
+        DB::table('order_counters')
+            ->where('establishment_id', $establishmentId)
+            ->where('year', $year)
+            ->update(['last_number' => $next]);
 
-        return sprintf('CMD-%s-%06d', now()->format('Ymd'), $next);
+        return sprintf(
+            'CMD-%s-%s-%06d',
+            $establishment->code,
+            now()->format('Ymd'),
+            $next
+        );
     }
 
     public function isRecapAwaitingConfirmation(): bool

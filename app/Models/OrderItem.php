@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class OrderItem extends Model
 {
-     use SoftDeletes;
+    use SoftDeletes;
 
     protected $fillable = [
         'quantity',
@@ -16,10 +16,13 @@ class OrderItem extends Model
         'description',
         'order_id',
         'category_id',
+        'tariff_id',
+        'clothing_type',
+        'processing_type',
     ];
 
     protected $casts = [
-        'quantity' => 'integer',
+        'quantity' => 'decimal:2',
         'unit_price' => 'integer',
         'subtotal' => 'integer',
     ];
@@ -29,8 +32,13 @@ class OrderItem extends Model
         return $this->belongsTo(Order::class);
     }
 
-       public function category()
+    public function category()
     {
         return $this->belongsTo(Category::class);
+    }
+
+    public function tariff()
+    {
+        return $this->belongsTo(EstablishmentTariff::class, 'tariff_id');
     }
 }

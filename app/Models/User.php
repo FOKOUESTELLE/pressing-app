@@ -58,4 +58,12 @@ public function orders()
 {
     return $this->hasMany(Order::class, 'customer_id');
 }
+
+/**
+ * Les affectations de l'utilisateur aux établissements.
+ */
+public function staffAssignments()
+{
+    return $this->hasMany(StaffAssignment::class);
+}
 }

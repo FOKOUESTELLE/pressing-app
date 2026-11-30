@@ -47,11 +47,12 @@ class OrderController extends Controller
             'recovery_mode'    => 'required|in:ON_SITE,DELIVERY',
             'pickup_address'   => 'nullable|string|max:255',
             'delivery_address' => 'required_if:recovery_mode,DELIVERY|nullable|string|max:255',
+            'establishment_id' => ['required', 'integer', Rule::exists('establishments', 'id')->where('is_active', true)],
         ]);
         $order = DB::transaction(function () use ($validated, $request) {
         $order = new Order($validated);
         $order->customer_id  = $request->user()->id;
-        $order->order_number = Order::nextOrderNumber();
+        $order->establishment_id = $validated['establishment_id']; $order->order_number = Order::nextOrderNumber((int) $validated['establishment_id']);
         $order->order_date   = now();
         $order->status       = 'PENDING';
         $order->save();

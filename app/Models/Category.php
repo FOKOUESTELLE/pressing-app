@@ -2,7 +2,6 @@
 
 namespace App\Models;
 
-
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -14,16 +13,22 @@ class Category extends Model
         'name',
         'price',
         'description',
-        'actif',
+        'billing_type',
+        'is_active',
     ];
 
     protected $casts = [
         'price' => 'integer',
-        'actif' => 'boolean',
+        'is_active' => 'boolean',
     ];
 
-     public function orderItems()
+    public function orderItems()
     {
         return $this->hasMany(OrderItem::class);
+    }
+
+    public function tariffs()
+    {
+        return $this->hasMany(EstablishmentTariff::class);
     }
 }
