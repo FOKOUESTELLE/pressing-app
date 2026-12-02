@@ -37,4 +37,14 @@ class Establishment extends Model
     {
         return $this->hasMany(StaffAssignment::class);
     }
+
+    public function cashSessions()
+    {
+        return $this->hasMany(CashSession::class);
+    }
+
+    public function stockItems()
+    {
+        return $this->hasMany(StockItem::class);
+    }
 }

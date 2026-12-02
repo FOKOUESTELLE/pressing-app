@@ -10,45 +10,75 @@ class AuthenticationTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_login_screen_can_be_rendered()
+    public function test_users_can_login_using_the_api(): void
     {
-        $response = $this->get('/login');
-
-        $response->assertStatus(200);
-    }
-
-    public function test_users_can_authenticate_using_the_login_screen()
-    {
-        $user = User::factory()->create();
-
-        $response = $this->post('/login', [
-            'email' => $user->email,
+        $user = User::factory()->create([
+            'email' => 'client@example.com',
             'password' => 'password',
         ]);
 
-        $this->assertAuthenticated();
-        $response->assertRedirect(route('dashboard', absolute: false));
+        $response = $this->postJson('/api/login', [
+            'email' => 'client@example.com',
+            'password' => 'password',
+        ]);
+
+        $response->assertOk()
+            ->assertJson([
+                'success' => true,
+                'message' => 'Connexion réussie.',
+            ])
+            ->assertJsonStructure([
+                'data' => [
+                    'user' => [
+                        'id',
+                        'name',
+                        'email',
+                        'role',
+                    ],
+                    'token',
+                ],
+            ]);
+
+        $this->assertDatabaseHas('personal_access_tokens', [
+            'tokenable_id' => $user->id,
+            'name' => 'pressing-app-token',
+        ]);
     }
 
-    public function test_users_can_not_authenticate_with_invalid_password()
+    public function test_users_cannot_login_with_invalid_password(): void
     {
-        $user = User::factory()->create();
+        User::factory()->create([
+            'email' => 'client@example.com',
+            'password' => 'password',
+        ]);
 
-        $this->post('/login', [
-            'email' => $user->email,
+        $response = $this->postJson('/api/login', [
+            'email' => 'client@example.com',
             'password' => 'wrong-password',
         ]);
 
-        $this->assertGuest();
+        $response->assertUnauthorized()
+            ->assertJson([
+                'success' => false,
+                'message' => 'Email ou mot de passe incorrect.',
+            ]);
     }
 
-    public function test_users_can_logout()
+    public function test_users_can_logout_using_the_api(): void
     {
         $user = User::factory()->create();
 
-        $response = $this->actingAs($user)->post('/logout');
+        $token = $user->createToken('pressing-app-token')->plainTextToken;
 
-        $this->assertGuest();
-        $response->assertRedirect('/');
+        $response = $this->withToken($token)
+            ->postJson('/api/logout');
+
+        $response->assertOk()
+            ->assertJson([
+                'success' => true,
+                'message' => 'Déconnexion réussie.',
+            ]);
+
+        $this->assertDatabaseCount('personal_access_tokens', 0);
     }
 }

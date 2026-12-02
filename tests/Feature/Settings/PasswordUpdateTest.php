@@ -11,41 +11,79 @@ class PasswordUpdateTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_password_can_be_updated()
+    public function test_password_can_be_updated(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create([
+            'password' => 'password',
+        ]);
 
-        $response = $this
-            ->actingAs($user)
-            ->from('/settings/password')
-            ->put('/settings/password', [
+        $response = $this->actingAs($user)
+            ->putJson('/api/user/change-password', [
                 'current_password' => 'password',
-                'password' => 'new-password',
-                'password_confirmation' => 'new-password',
+                'password' => 'new-password123',
+                'password_confirmation' => 'new-password123',
             ]);
 
-        $response
-            ->assertSessionHasNoErrors()
-            ->assertRedirect('/settings/password');
+        $response->assertOk()
+            ->assertJson([
+                'success' => true,
+                'message' => 'Votre mot de passe a été modifié avec succès.',
+            ]);
 
-        $this->assertTrue(Hash::check('new-password', $user->refresh()->password));
+        $this->assertTrue(
+            Hash::check('new-password123', $user->fresh()->password)
+        );
     }
 
-    public function test_correct_password_must_be_provided_to_update_password()
+    public function test_incorrect_current_password_is_rejected(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create([
+            'password' => 'password',
+        ]);
 
-        $response = $this
-            ->actingAs($user)
-            ->from('/settings/password')
-            ->put('/settings/password', [
+        $response = $this->actingAs($user)
+            ->putJson('/api/user/change-password', [
                 'current_password' => 'wrong-password',
-                'password' => 'new-password',
-                'password_confirmation' => 'new-password',
+                'password' => 'new-password123',
+                'password_confirmation' => 'new-password123',
             ]);
 
-        $response
-            ->assertSessionHasErrors('current_password')
-            ->assertRedirect('/settings/password');
+        $response->assertUnprocessable()
+            ->assertJson([
+                'success' => false,
+                'message' => 'Votre mot de passe actuel est incorrect.',
+            ]);
+
+        $this->assertTrue(
+            Hash::check('password', $user->fresh()->password)
+        );
+    }
+
+    public function test_password_confirmation_must_match(): void
+    {
+        $user = User::factory()->create([
+            'password' => 'password',
+        ]);
+
+        $response = $this->actingAs($user)
+            ->putJson('/api/user/change-password', [
+                'current_password' => 'password',
+                'password' => 'new-password123',
+                'password_confirmation' => 'different-password',
+            ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['password']);
+    }
+
+    public function test_guest_cannot_change_password(): void
+    {
+        $response = $this->putJson('/api/user/change-password', [
+            'current_password' => 'password',
+            'password' => 'new-password123',
+            'password_confirmation' => 'new-password123',
+        ]);
+
+        $response->assertUnauthorized();
     }
 }

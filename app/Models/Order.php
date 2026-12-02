@@ -67,6 +67,21 @@ class Order extends Model
         return $this->hasManyThrough(Receipt::class, Payment::class);
     }
 
+    public function orderProductions()
+    {
+        return $this->hasMany(OrderProduction::class);
+    }
+
+    public function depositReceipt()
+    {
+        return $this->hasOne(DepositReceipt::class);
+    }
+
+    public function complaints()
+    {
+        return $this->hasMany(Complaint::class);
+    }
+
     public function updateTotal()
     {
         $this->delivery_fee = $this->recovery_mode === 'DELIVERY'
