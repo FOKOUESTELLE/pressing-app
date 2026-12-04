@@ -11,6 +11,7 @@ class CashTransaction extends Model
 
     protected $fillable = [
         'type',
+        'payment_method',
         'amount',
         'description',
         'transaction_date',

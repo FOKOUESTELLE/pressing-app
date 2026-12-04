@@ -11,6 +11,7 @@ class OrderProduction extends Model
 
     protected $fillable = [
         'status',
+        'task_type',
         'start_date',
         'end_date',
         'order_id',

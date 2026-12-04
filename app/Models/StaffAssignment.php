@@ -12,6 +12,7 @@ class StaffAssignment extends Model
     protected $fillable = [
         'user_id',
         'establishment_id',
+        'department',
         'start_date',
         'end_date',
         'is_active',

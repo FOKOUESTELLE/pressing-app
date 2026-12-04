@@ -6,6 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\Payment;
 use App\Models\Order;
 use App\Models\User;
+use App\Models\CashSession;
+use App\Models\CashTransaction;
+use App\Models\StaffAssignment;
 use App\Notifications\PressingProNotification;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,41 +18,54 @@ class PaymentController extends Controller
 {
     /**
      * Vérifier si un utilisateur possède une affectation
-     * actuellement valide dans un établissement.
+     * active dans un établissement actif.
      */
     private function hasActiveEstablishmentAssignment(
         User $user,
         int $establishmentId
     ): bool {
-        return $user->staffAssignments()
-            ->where('is_active', true)
+        return StaffAssignment::where('user_id', $user->id)
             ->where('establishment_id', $establishmentId)
+            ->where('is_active', true)
             ->whereDate('start_date', '<=', today())
             ->where(function ($query) {
                 $query->whereNull('end_date')
                     ->orWhereDate('end_date', '>=', today());
+            })
+            ->whereHas('establishment', function ($query) {
+                $query->where('is_active', true);
             })
             ->exists();
     }
 
     /**
      * Récupérer les établissements actuellement accessibles
-     * à un utilisateur.
+     * à un utilisateur grâce à ses affectations actives.
      */
     private function getActiveEstablishmentIds(User $user)
     {
-        return $user->staffAssignments()
+        return StaffAssignment::where('user_id', $user->id)
             ->where('is_active', true)
             ->whereDate('start_date', '<=', today())
             ->where(function ($query) {
                 $query->whereNull('end_date')
                     ->orWhereDate('end_date', '>=', today());
             })
-            ->pluck('establishment_id');
+            ->whereHas('establishment', function ($query) {
+                $query->where('is_active', true);
+            })
+            ->pluck('establishment_id')
+            ->unique()
+            ->values();
     }
 
     /**
      * Afficher la liste des paiements.
+     *
+     * CLIENT : uniquement ses paiements.
+     * CAISSIER : paiements de ses établissements actifs.
+     * RESPONSABLE : paiements de ses établissements actifs.
+     * ADMIN : tous les paiements.
      */
     public function index(Request $request)
     {
@@ -61,34 +77,33 @@ class PaymentController extends Controller
             'receipt',
         ])->latest('payment_date');
 
-        // Le client consulte uniquement ses propres paiements.
         if ($user->role === 'CLIENT') {
+
             $query->whereHas('order', function ($q) use ($user) {
                 $q->where('customer_id', $user->id);
             });
-        }
 
-        // L'administrateur consulte tous les paiements.
-        elseif ($user->role === 'ADMIN') {
-            // Aucun filtre supplémentaire.
-        }
+        } elseif ($user->role === 'ADMIN') {
 
-        // Le responsable et le caissier consultent
-        // uniquement les paiements de leurs établissements actifs.
-        elseif (in_array($user->role, [
+            // L'administrateur consulte tous les paiements.
+
+        } elseif (in_array($user->role, [
             'RESPONSABLE_ETABLISSEMENT',
             'CAISSIER',
-        ])) {
+        ], true)) {
+
             $establishmentIds = $this->getActiveEstablishmentIds($user);
 
             $query->whereHas('order', function ($q) use ($establishmentIds) {
                 $q->whereIn('establishment_id', $establishmentIds);
             });
-        }
 
-        // Les autres rôles ne peuvent consulter aucun paiement.
-        else {
-            $query->whereRaw('1 = 0');
+        } else {
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Vous n’êtes pas autorisé à consulter les paiements.',
+            ], 403);
         }
 
         $payments = $query->paginate(20);
@@ -109,33 +124,49 @@ class PaymentController extends Controller
 
     /**
      * Enregistrer un nouveau paiement.
+     *
+     * RÈGLES :
+     * 1. Seul le CAISSIER peut enregistrer un paiement.
+     * 2. Il doit avoir une affectation active dans l'établissement.
+     * 3. Il doit posséder une session OPEN dans cet établissement.
      */
     public function store(Request $request)
     {
         $user = $request->user();
 
-        // Seuls le responsable, le caissier et l'administrateur
-        // peuvent enregistrer un paiement.
-        if (!in_array($user->role, [
-            'RESPONSABLE_ETABLISSEMENT',
-            'CAISSIER',
-            'ADMIN',
-        ])) {
+        // Règle 1 : seul le caissier peut enregistrer un paiement.
+        if ($user->role !== 'CAISSIER') {
             return response()->json([
                 'success' => false,
-                'message' => "Vous n'êtes pas autorisé à enregistrer un paiement.",
+                'message' => 'Seul le caissier peut enregistrer un paiement.',
             ], 403);
         }
 
         $validated = $request->validate([
-            'amount' => 'required|integer|min:1',
-            'payment_method' => 'required|in:CASH,MOBILE_MONEY,CARD',
-            'order_id' => 'required|exists:orders,id',
+            'amount' => [
+                'required',
+                'integer',
+                'min:1',
+            ],
+
+            'payment_method' => [
+                'required',
+                'in:CASH,MOBILE_MONEY,CARD',
+            ],
+
+            'order_id' => [
+                'required',
+                'integer',
+                'exists:orders,id',
+            ],
         ]);
 
-        // Garantir que le montant est un entier.
         $validated['amount'] = (int) $validated['amount'];
 
+        /*
+         * Le paiement, le mouvement de caisse et le reçu
+         * sont enregistrés dans une seule transaction SQL.
+         */
         $payment = DB::transaction(function () use ($validated, $user) {
 
             // Verrouiller la commande pendant le paiement.
@@ -143,87 +174,131 @@ class PaymentController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Vérifier l'affectation du responsable ou du caissier.
-            if (in_array($user->role, [
-                'RESPONSABLE_ETABLISSEMENT',
-                'CAISSIER',
-            ])) {
-                if (!$this->hasActiveEstablishmentAssignment(
-                    $user,
-                    (int) $order->establishment_id
-                )) {
-                    throw ValidationException::withMessages([
-                        'order_id' => "Vous n'avez pas d'affectation active dans l'établissement de cette commande.",
-                    ]);
-                }
+            /*
+             * Règle 2 : vérifier l'affectation active du caissier
+             * dans l'établissement de la commande.
+             */
+            if (!$this->hasActiveEstablishmentAssignment(
+                $user,
+                (int) $order->establishment_id
+            )) {
+                throw ValidationException::withMessages([
+                    'order_id' => [
+                        'Vous ne possédez pas d’affectation active dans l’établissement de cette commande.',
+                    ],
+                ]);
             }
 
-            // Le responsable doit également être affecté à la commande.
-            if (
-                $user->role === 'RESPONSABLE_ETABLISSEMENT' &&
-                (int) $order->manager_id !== (int) $user->id
-            ) {
+            /*
+             * Règle 3 : rechercher et verrouiller la session OPEN
+             * appartenant à ce caissier dans le même établissement.
+             */
+            $cashSession = CashSession::where('user_id', $user->id)
+                ->where('establishment_id', $order->establishment_id)
+                ->where('status', 'OPEN')
+                ->lockForUpdate()
+                ->first();
+
+            if (!$cashSession) {
                 throw ValidationException::withMessages([
-                    'order_id' => "Cette commande ne vous est pas attribuée.",
+                    'cash_session' => [
+                        'Vous devez posséder une session de caisse ouverte dans cet établissement avant d’enregistrer un paiement.',
+                    ],
                 ]);
             }
 
             // Refuser les commandes annulées.
             if ($order->status === 'CANCELLED') {
                 throw ValidationException::withMessages([
-                    'order_id' => 'Cette commande est annulée.',
+                    'order_id' => [
+                        'Cette commande est annulée.',
+                    ],
                 ]);
             }
 
-            // Vérifier que la commande possède un montant à payer.
-            if ($order->total <= 0) {
+            // Vérifier le montant total de la commande.
+            $total = (int) $order->total;
+
+            if ($total <= 0) {
                 throw ValidationException::withMessages([
-                    'order_id' => "Cette commande n'a aucun montant à payer.",
+                    'order_id' => [
+                        'Cette commande n’a aucun montant à payer.',
+                    ],
                 ]);
             }
 
             // Calculer le montant déjà payé.
-            $alreadyPaid = (int) $order->payments()->sum('amount');
+           $alreadyPaid = (int) $order->payments()->whereIn('status', ['PAID', 'PARTIAL'])->sum('amount');
 
             // Calculer le reste à payer.
-            $remaining = (int) $order->total - $alreadyPaid;
+            $remaining = $total - $alreadyPaid;
 
             if ($remaining <= 0) {
                 throw ValidationException::withMessages([
-                    'order_id' => 'Cette commande est déjà entièrement payée.',
+                    'order_id' => [
+                        'Cette commande est déjà entièrement payée.',
+                    ],
                 ]);
             }
 
             // Empêcher un paiement supérieur au reste dû.
             if ($validated['amount'] > $remaining) {
                 throw ValidationException::withMessages([
-                    'amount' => "Le montant dépasse le reste à payer ($remaining FCFA).",
+                    'amount' => [
+                        "Le montant dépasse le reste à payer ($remaining FCFA).",
+                    ],
                 ]);
             }
+
+            // Utiliser une seule date pour les enregistrements liés.
+            $paymentDate = now();
 
             // Créer le paiement.
             $payment = $order->payments()->create([
                 'amount' => $validated['amount'],
                 'payment_method' => $validated['payment_method'],
-                'payment_date' => now(),
+                'payment_date' => $paymentDate,
                 'status' => $validated['amount'] === $remaining
                     ? 'PAID'
                     : 'PARTIAL',
             ]);
 
-            // Si la commande est entièrement payée,
-            // mettre à jour le statut de tous ses paiements.
+            /*
+             * Lorsque la commande est entièrement payée,
+             * tous ses paiements passent au statut PAID.
+             */
             if ($validated['amount'] === $remaining) {
                 $order->payments()->update([
                     'status' => 'PAID',
                 ]);
             }
 
-            // Générer un seul reçu pour ce paiement.
+            /*
+             * Créer automatiquement le mouvement de caisse.
+             *
+             * Le mode de paiement est conservé dans une colonne
+             * distincte pour permettre les calculs comptables.
+             */
+            CashTransaction::create([
+                'type' => 'PAYMENT',
+                'payment_method' => $payment->payment_method,
+                'amount' => $payment->amount,
+                'description' =>
+                    'Paiement de la commande ' .
+                    $order->order_number .
+                    ' - Paiement #' .
+                    $payment->id,
+                'transaction_date' => $paymentDate,
+                'cash_session_id' => $cashSession->id,
+                'user_id' => $user->id,
+            ]);
+
+            // Générer le reçu du paiement.
             $payment->receipt()->create([
-                'receipt_number' => 'REC-' . now()->format('Ymd') . '-' .
+                'receipt_number' => 'REC-' .
+                    $paymentDate->format('Ymd') . '-' .
                     str_pad($payment->id, 6, '0', STR_PAD_LEFT),
-                'issued_at' => now(),
+                'issued_at' => $paymentDate,
                 'amount' => $payment->amount,
             ]);
 
@@ -231,16 +306,18 @@ class PaymentController extends Controller
         });
 
         // Récupérer la commande et son client.
-        $order = Order::findOrFail($validated['order_id']);
+        $order = Order::with('customer')
+            ->findOrFail($validated['order_id']);
 
-        $client = User::find($order->customer_id);
+        $client = $order->customer;
 
         // Notifier le client du paiement enregistré.
         if ($client) {
             $client->notify(new PressingProNotification(
                 'Paiement enregistré',
-                'Un paiement de ' . number_format($payment->amount, 0, ',', ' ') .
-                ' FCFA a été enregistré pour votre commande.',
+                'Un paiement de ' .
+                    number_format($payment->amount, 0, ',', ' ') .
+                    ' FCFA a été enregistré pour votre commande.',
                 'PAYMENT_RECEIVED',
                 [
                     'payment_id' => $payment->id,
@@ -253,10 +330,21 @@ class PaymentController extends Controller
             ));
         }
 
+        // Recharger le paiement avec ses relations.
+        $payment->load([
+            'order.customer',
+            'order.payments',
+            'receipt',
+        ]);
+
+        if ($payment->order) {
+            $payment->order->append('payment_summary');
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Paiement enregistré avec succès.',
-            'data' => $payment->load(['order', 'receipt']),
+            'data' => $payment,
         ], 201);
     }
 
@@ -267,50 +355,59 @@ class PaymentController extends Controller
     {
         $user = $request->user();
 
-        $payment->load(['order', 'receipt']);
+        $payment->load([
+            'order.customer',
+            'order.payments',
+            'receipt',
+        ]);
 
         $order = $payment->order;
 
-        // Le client consulte uniquement ses propres paiements.
+        // CLIENT : uniquement ses propres paiements.
         if ($user->role === 'CLIENT') {
-            if ((int) $order?->customer_id !== (int) $user->id) {
+
+            if (
+                !$order ||
+                (int) $order->customer_id !== (int) $user->id
+            ) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Vous n’êtes pas autorisé à consulter ce paiement.',
                 ], 403);
             }
-        }
 
-        // L'administrateur consulte tous les paiements.
-        elseif ($user->role === 'ADMIN') {
-            // Aucun contrôle supplémentaire.
-        }
+        } elseif ($user->role === 'ADMIN') {
 
-        // Le responsable et le caissier doivent avoir
-        // une affectation actuellement valide dans l'établissement.
-        elseif (in_array($user->role, [
+            // L'administrateur peut consulter tous les paiements.
+
+        } elseif (in_array($user->role, [
             'RESPONSABLE_ETABLISSEMENT',
             'CAISSIER',
-        ])) {
-            $hasAccess = $order && $this->hasActiveEstablishmentAssignment(
-                $user,
-                (int) $order->establishment_id
-            );
+        ], true)) {
 
-            if (!$hasAccess) {
+            if (
+                !$order ||
+                !$this->hasActiveEstablishmentAssignment(
+                    $user,
+                    (int) $order->establishment_id
+                )
+            ) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Vous n’êtes pas autorisé à consulter ce paiement.',
                 ], 403);
             }
-        }
 
-        // Tous les autres rôles sont interdits.
-        else {
+        } else {
+
             return response()->json([
                 'success' => false,
                 'message' => 'Vous n’êtes pas autorisé à consulter ce paiement.',
             ], 403);
+        }
+
+        if ($order) {
+            $order->append('payment_summary');
         }
 
         return response()->json([

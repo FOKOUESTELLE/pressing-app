@@ -42,4 +42,26 @@ class EmailVerificationController extends Controller
             'message' => 'Votre adresse e-mail a été vérifiée avec succès.',
         ]);
     }
+
+    /**
+ * Envoyer ou renvoyer l'e-mail de vérification.
+ */
+    public function resend(Request $request)
+    {
+        $user = $request->user();
+
+        if ($user->hasVerifiedEmail()) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Votre adresse e-mail est déjà vérifiée.',
+            ]);
+        }
+
+        $user->sendEmailVerificationNotification();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Un e-mail de vérification vient de vous être envoyé.',
+        ]);
+    }
 }

@@ -126,7 +126,7 @@ class UserController extends Controller
             'password' => 'required|string|min:8', 
             'phone' => 'required|string|max:20', 
             'address' => 'required|string|max:255', 
-            'role' => [ 'required', Rule::in([ 'CLIENT', 'COURSIER', 'RESPONSABLE', 'ADMIN', ]), ], ]);
+            'role' => [ 'required', Rule::in([ 'CLIENT', 'COURSIER', 'RESPONSABLE_ETABLISSEMENT', 'ADMIN', 'CAISSIER', 'AGENT_ACCUEIL', 'AGENT_PRODUCTION' ]), ], ]);
 
             $user = User::create($validated); 
             return response()->json([ 
@@ -173,8 +173,11 @@ class UserController extends Controller
                 Rule::in([
                     'CLIENT',
                     'COURSIER',
-                    'RESPONSABLE',
+                    'RESPONSABLE_ETABLISSEMENT',
                     'ADMIN',
+                    'CAISSIER',
+                    'AGENT_ACCUEIL',
+                    'AGENT_PRODUCTION',
                 ]),
             ],
         ]);
